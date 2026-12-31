@@ -2,10 +2,25 @@
 {
 const $ = i => document.getElementById(i);
 const KEY = 'pianobuddy.v1';
-/* ---- Saved choices and stars ---- */
-const S = { mode: 'loud', sound: { loud: true, phones: false }, voice: true, bpm: 50, done: {}, base: 41 };
-try { const o = JSON.parse(localStorage.getItem(KEY)); if (o) Object.assign(S, o, { sound: { ...S.sound, ...o.sound } }); } catch (e) {}
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+/* ---- Saved choices, players and stars ---- */
+/* Kept in this browser only. Names are typed on the device and never leave it. */
+const S = { mode: 'loud', sound: { loud: true, phones: false }, voice: true, base: 41, players: [], who: 0 };
+const COLORS = ['#ffd23f', '#7be0c3', '#ff9d8a', '#9cc9ff'], MAX = 4;
+const newPlayer = (name, done, bpm) => ({ name: name || '', color: 0, done: done && typeof done === 'object' ? done : {}, bpm: bpm || 50 });
+const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+{
+  const now = read('pianobuddy.v2'), old = read(KEY), o = now || old;
+  if (o) { for (const k of ['mode', 'voice', 'base']) if (o[k] !== undefined) S[k] = o[k]; Object.assign(S.sound, o.sound); }
+  if (now && Array.isArray(now.players)) { S.players = now.players.filter(p => p && typeof p === 'object').map(p => Object.assign(newPlayer(p.name, p.done, p.bpm), { color: p.color || 0 })); S.who = now.who || 0; }
+  else if (old) S.players = [newPlayer('', old.done, old.bpm)];   // the one player from before; the old record stays as a backup
+  if (!S.players.length) S.players = [newPlayer()];
+  if (!S.players[S.who]) S.who = 0;
+}
+const P = () => S.players[S.who];
+const save = () => { try { localStorage.setItem('pianobuddy.v2', JSON.stringify(S)); } catch (e) {} };
+const esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const face = p => PICS.buddy.replaceAll('#ffd23f', COLORS[p.color] || COLORS[0]);
+const starsOf = p => Object.keys(p.done).length;
 /* Allowing the microphone can reload the page, so remember where we were */
 const here = v => { try { if (v === undefined) return JSON.parse(sessionStorage.getItem(KEY)); v ? sessionStorage.setItem(KEY, JSON.stringify(v)) : sessionStorage.removeItem(KEY); } catch (e) { return null; } };
 
@@ -120,16 +135,47 @@ const STAR = '<svg class="star" viewBox="-16 -16 32 32" aria-label="Done"><path 
 function draw() { R ? drawRun() : drawHome(); }
 function drawHome() {
   $('run').hidden = true; $('home').hidden = false;
-  const next = LESSONS.findIndex(l => !S.done[l.id]);
-  $('home').innerHTML = `<div class="top">${PICS.buddy}<h1>Piano Buddy</h1>${modeSeg()}${btn('voice', S.voice ? 'Voice: on' : 'Voice: off')}${btn('grown', 'For grown-ups')}</div>
+  const next = LESSONS.findIndex(l => !P().done[l.id]);
+  $('home').innerHTML = `<div class="top">${face(P())}<h1>${P().name ? 'Hi, ' + esc(P().name) + '!' : 'Piano Buddy'}</h1>${btn('players', S.players.length > 1 ? 'Switch player' : 'Players')}${modeSeg()}${btn('voice', S.voice ? 'Voice: on' : 'Voice: off')}${btn('grown', 'For grown-ups')}</div>
   <div class="note">${S.mode === 'loud'
     ? `<p>${mic ? 'I am listening. Put me close to the keyboard and pick a lesson.' : micNote || 'Out loud: I listen to your keyboard and wait for the right key.'}</p>${mic ? '' : btn('mic', 'Turn on listening', 'go')}`
     : '<p>Headphones: plug them into the keyboard. Watch the notes fall, and play along on your keys.</p>'}</div>
   <h2 style="margin-top:0">Lessons</h2>
-  <div class="lessons">${LESSONS.map((l, i) => btn('open:' + l.id, `${S.done[l.id] ? STAR : ''}<b>${i + 1}</b>${l.name}`, 'lesson' + (i === next ? ' next' : '') + ([0, 1, 3, 4, 5, 7, 8].includes(i) ? ' bk' : ''))).join('')}</div>
+  <div class="lessons">${LESSONS.map((l, i) => btn('open:' + l.id, `${P().done[l.id] ? STAR : ''}<b>${i + 1}</b>${l.name}`, 'lesson' + (i === next ? ' next' : '') + ([0, 1, 3, 4, 5, 7, 8].includes(i) ? ' bk' : ''))).join('')}</div>
   <h2>Songs</h2>
-  <div class="songs">${SONGS.map(s => btn('open:' + s.id, `<span>${s.name}<small>${['', 'Easier', 'Medium', 'Harder'][s.level]}</small></span>${S.done[s.id] ? STAR : ''}`, 'song')).join('')}</div>`;
+  <div class="songs">${SONGS.map(s => btn('open:' + s.id, `<span>${s.name}<small>${['', 'Easier', 'Medium', 'Harder'][s.level]}</small></span>${P().done[s.id] ? STAR : ''}`, 'song')).join('')}</div>`;
 }
+/* ---- Who is playing ---- */
+const who = document.createElement('dialog'); who.id = 'who'; document.body.append(who);
+let form = null, gone = -1;                      // form: {i, color}, i = player being named, or -1 for a new one
+function picker() {
+  form = null;
+  who.innerHTML = `<h2>Who is playing?</h2><div class="faces">${S.players.map((p, i) => btn('pick:' + i, `${face(p)}<b>${esc(p.name || 'Player ' + (i + 1))}</b><small>${starsOf(p)} ${starsOf(p) === 1 ? 'star' : 'stars'}</small>`, 'face')).join('')}${S.players.length < MAX ? btn('edit:-1', '<i>+</i><b>Add a player</b>', 'face') : ''}</div>`;
+  if (!who.open) who.showModal();
+}
+function edit(i, color) {
+  const p = S.players[i], n = p ? starsOf(p) : 0, typed = $('pname')?.value;
+  form = { i, color: color ?? (p ? p.color : COLORS.findIndex((c, x) => !S.players.some(q => q.color === x))) };
+  if (form.color < 0) form.color = 0;
+  who.innerHTML = `<form><h2>${p ? (p.name ? 'Change player' : n ? 'Who earned these stars?' : 'Who is playing?') : 'New player'}</h2>
+  ${p && !p.name && n ? `<p>${n} ${n === 1 ? 'star is' : 'stars are'} saved on this iPad. Type the name of the player who earned ${n === 1 ? 'it' : 'them'}. You can add another player next.</p>` : ''}
+  <label for="pname">First name or nickname</label><input id="pname" maxlength="12" autocomplete="off" autocapitalize="words" spellcheck="false" value="${esc(typed ?? (p ? p.name : ''))}">
+  <div class="faces small">${COLORS.map((c, x) => btn('color:' + x, face({ color: x }), 'face', `type="button" aria-label="Color ${x + 1}" ${press(x === form.color)}`)).join('')}</div>
+  <p>The name stays on this iPad.</p>
+  <div class="row"><button class="go big">Save</button>${p && !p.name ? '' : btn('players', 'Back', 'big', 'type="button"')}</div></form>`;
+  if (!who.open) who.showModal();
+}
+who.addEventListener('submit', e => {
+  e.preventDefault(); const name = $('pname').value.trim(), first = form.i >= 0 && !S.players[form.i].name;
+  if (!name) { $('pname').focus(); return; }
+  const p = form.i < 0 ? newPlayer() : S.players[form.i]; p.name = name; p.color = form.color;
+  if (form.i < 0) { S.players.push(p); S.who = S.players.length - 1; }
+  save(); picked(); if (first) picker(); else { who.close(); drawHome(); }
+});
+who.addEventListener('close', () => { if (!R) drawHome(); });
+who.addEventListener('cancel', e => { if (!P().name) e.preventDefault(); });
+const picked = v => { try { if (v) return sessionStorage.getItem(KEY + '.who'); sessionStorage.setItem(KEY + '.who', '1'); } catch (e) {} };
+
 function open(id, i = 0) {
   const l = LESSONS.find(x => x.id === id), s = SONGS.find(x => x.id === id);
   if (!l && !s) return home();
@@ -160,7 +206,7 @@ function begin(go) { // begin or restart a tune; go = start it straight away
 /* Out loud: the app plays the line, then waits for each key */
 function watch() {
   clearTimeout(R.timer); hush(); wipe(); R.stage = 'watch'; R.n = -1; R.hint = ''; draw();
-  const me = R, beat = 60000 / S.bpm; let t = performance.now() + 500;
+  const me = R, beat = 60000 / P().bpm; let t = performance.now() + 500;
   const step = i => {
     if (R !== me || R.stage !== 'watch') return;
     if (i >= R.notes.length) { mark('on', []); R.timer = setTimeout(turn, 350); return; }
@@ -171,6 +217,7 @@ function watch() {
 }
 function turn() { R.stage = 'turn'; R.n = 0; R.hint = ''; draw(); }
 function onNote({ midi, fresh, clear }) {
+  awake();
   const k = midi - S.base;
   if (matching) { if (fresh) matched(midi); return; }
   if (!R || $('grown').open) return;
@@ -188,7 +235,7 @@ function onNote({ midi, fresh, clear }) {
 function oops(k, text) { R.hint = text; mark('oops', k); const h = $('hint'); if (h) h.textContent = text; }
 function right() { R.n++; R.hint = ''; mark('oops', []); if (R.n >= R.notes.length) win(); else drawTurn(); }
 function win() {
-  clearTimeout(R.timer); R.playing = false; R.stage = 'won'; if (R.song && R.sel === 'all') { S.done[R.id] = 1; save(); }
+  clearTimeout(R.timer); R.playing = false; R.stage = 'won'; if (R.song && R.sel === 'all') { P().done[R.id] = 1; save(); }
   R.auto = true; wipe(); draw(); const me = R; R.timer = setTimeout(() => { if (R === me && R.stage === 'won') next(); }, PAUSE);
   speak(['You played it!', 'Nice playing!', 'You did it!'][Math.floor(Math.random() * 3)]);
 }
@@ -197,7 +244,7 @@ function next() {
   if (R.song) { if (R.sel === 'all') return finish(); R.sel = R.sel + 1 < R.lines.length ? R.sel + 1 : 'all'; begin(true); return; }
   if (R.i + 1 < R.items.length) { R.i++; start(true); } else finish();
 }
-function finish() { stopAll(); S.done[R.id] = 1; save(); R.end = true; here(null); draw(); speak(R.song ? 'You played the whole song!' : 'Lesson finished. Well done!'); }
+function finish() { stopAll(); P().done[R.id] = 1; save(); R.end = true; here(null); draw(); speak(R.song ? 'You played the whole song!' : 'Lesson finished. Well done!'); }
 
 /* Drawing a lesson or song step */
 function tiles() {
@@ -218,7 +265,7 @@ function drawRun() {
   const it = item(), play = it.t === 'play' && !R.end, st = $('stage'), loud = S.mode === 'loud';
   $('head').innerHTML = `${btn('home', 'Home')}<h1>${R.name}${R.song || R.end ? '' : `, step ${R.i + 1} of ${R.items.length}`}</h1>${modeSeg()}`;
   $('tools').innerHTML = (play && R.lines.length > 1 ? R.lines.map((l, i) => btn('sel:' + i, i + 1, '', press(R.sel === i) + ` aria-label="Line ${i + 1}"`)).join('') + btn('sel:all', 'Whole song', '', press(R.sel === 'all')) : '')
-    + (play ? [['Slow', 50], ['Medium', 70], ['Fast', 95]].map(([l, b]) => btn('bpm:' + b, l, '', press(S.bpm === b))).join('') + btn('sound', 'iPad sound: ' + (S.sound[S.mode] ? 'on' : 'off'), '', press(S.sound[S.mode])) : btn('voice', S.voice ? 'Voice: on' : 'Voice: off'))
+    + (play ? [['Slow', 50], ['Medium', 70], ['Fast', 95]].map(([l, b]) => btn('bpm:' + b, l, '', press(P().bpm === b))).join('') + btn('sound', 'iPad sound: ' + (S.sound[S.mode] ? 'on' : 'off'), '', press(S.sound[S.mode])) : btn('voice', S.voice ? 'Voice: on' : 'Voice: off'))
     + (loud && mic && !R.end ? '<span class="ear"><span>Listening</span><i id="meter"></i></span>' : '');
   st.className = play && R.stage === 'fall' ? 'lane' : ''; wipe(); fingers(play ? R.notes : []);
   const needMic = `<div class="row mid">${btn('mic', micBusy ? 'Starting' : 'Turn on listening', 'go big')}</div><p class="hint">${micNote}</p>`;
@@ -280,8 +327,8 @@ function fall() {
   R.playing = true; $('fallbtn').textContent = 'Pause'; const me = R, run = R.play = {}; let last = performance.now();
   const tick = now => {
     if (R !== me || !R.playing || R.play !== run) return;
-    R.pos += Math.min(.1, Math.max(0, now - last) / 1000) * S.bpm / 60; last = now;
-    while (R.idx < R.notes.length && R.notes[R.idx].at <= R.pos) { const n = R.notes[R.idx++]; tone(n.key, n.len * 60 / S.bpm); }
+    R.pos += Math.min(.1, Math.max(0, now - last) / 1000) * P().bpm / 60; last = now;
+    while (R.idx < R.notes.length && R.notes[R.idx].at <= R.pos) { const n = R.notes[R.idx++]; tone(n.key, n.len * 60 / P().bpm); }
     if (R.pos >= endAt()) { R.playing = false; $('fallbtn').textContent = 'Play'; }
     paint(); if (R.playing) requestAnimationFrame(tick);
   };
@@ -310,36 +357,54 @@ function grown(msg = '') {
   <h3>If the green key won't move on</h3><p>${mic ? 'Tap the button, then press the far left key once. The app learns how the keyboard is set.' : 'Turn on listening from the home screen first, then come back here to match the keyboard.'}</p>
   <div class="row">${mic ? btn('match', matching ? 'Now press the far left key' : 'Match my keyboard') : ''}<span>${msg}</span></div>
   <h3>Lessons from a real teacher</h3><p>Hoffman Academy is a separate website with free video lessons. A good match after lesson 6 here.</p><p><a class="btn" href="https://www.hoffmanacademy.com/" target="_blank" rel="noopener">Open Hoffman Academy</a></p>
-  <h3>Stars</h3><p>Stars are kept on this iPad only, in this browser. Clearing Safari's website data erases them.</p>
-  <div class="row">${btn('clear', sure ? 'Tap again to erase all stars' : 'Erase stars')}${btn('close', 'Close')}</div>`;
+  <h3>Players</h3><p>Names and stars are kept on this iPad only, in this browser. Clearing Safari's website data erases them, and Safari may erase them too if nobody taps in the app for a week.</p>
+  ${S.players.map((p, i) => `<div class="row pl"><b>${esc(p.name || 'Player ' + (i + 1))}</b><span>${starsOf(p)} of ${LESSONS.length + SONGS.length} stars</span>${btn('rename:' + i, 'Change')}${S.players.length > 1 ? btn('remove:' + i, gone === i ? 'Tap again to remove for good' : 'Remove') : ''}</div>`).join('')}
+  <h3>The screen</h3><p>${lock ? 'The app is keeping the screen bright. After 10 minutes with no taps or notes, the iPad can go to sleep.' : 'The app could not keep the screen bright. Tap anywhere and open this again. If it still says this, open Settings on the iPad, then Display &amp; Brightness, then Auto-Lock, and pick a longer time.'}</p>
+  <div class="row">${btn('clear', sure ? 'Tap again to erase them' : 'Erase stars for ' + esc(P().name || 'this player'))}${btn('close', 'Close')}</div>`;
   if (!$('grown').open) $('grown').showModal();
 }
 function matched(m) {
   matching = false;
   if (((m % 12) + 12) % 12 === 5) { S.base = m; save(); grown('Matched. Thank you!'); } else grown('That did not sound like an F. Try again, a little louder.');
 }
-$('grown').addEventListener('close', () => { matching = sure = false; check = null; draw(); });
+$('grown').addEventListener('close', () => { matching = sure = false; gone = -1; check = null; draw(); });
+
+/* ---- Keep the screen bright while someone is playing ---- */
+const IDLE = 10 * 60000; let lock = null, asking = false, used = performance.now();
+async function awake() {
+  used = performance.now(); if (lock || asking || document.hidden || !navigator.wakeLock) return;
+  asking = true;
+  try { const l = await navigator.wakeLock.request('screen'); lock = l; l.addEventListener('release', () => { if (lock === l) lock = null; }); if (l.released) lock = null; } catch (e) {}
+  asking = false;
+}
+const rest = () => { if (lock && performance.now() - used > IDLE) lock.release().catch(() => {}); };
+setInterval(rest, 30000);
 
 /* ---- Taps ---- */
 const DO = {
+  players: () => { hush(); picker(); }, pick: i => { S.who = +i; save(); picked(); who.close(); drawHome(); }, edit: i => edit(+i), color: x => edit(form.i, +x),
+  rename: i => { $('grown').close(); edit(+i); },
+  remove: i => { i = +i; if (gone !== i) { gone = i; grown(); return; } gone = -1; S.players.splice(i, 1); if (S.who > i || !S.players[S.who]) S.who = Math.max(0, S.who - 1); save(); grown('Player removed.'); },
   home, next, grown: () => { hush(); if (R) { clearTimeout(R.timer); } grown(); }, close: () => $('grown').close(),
   open: id => open(id), again: () => speak(item().say), show: () => { R.show = true; draw(); },
   watch, turn: () => { clearTimeout(R.timer); hush(); wipe(); turn(); }, redo: () => { if (item().t === 'play') begin('turn'); else start(); },
   skipnote: right, played: win, fall, rewind: () => { R.playing = false; begin(); },
-  sel: v => { R.sel = v === 'all' ? v : +v; begin(); }, bpm: v => { S.bpm = +v; save(); document.querySelectorAll('[data-a^="bpm:"]').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === 'bpm:' + v)); },
+  sel: v => { R.sel = v === 'all' ? v : +v; begin(); }, bpm: v => { P().bpm = +v; save(); document.querySelectorAll('[data-a^="bpm:"]').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === 'bpm:' + v)); },
   sound: b => { S.sound[S.mode] = !S.sound[S.mode]; save(); const e = document.querySelector('[data-a=sound]'); e.textContent = 'iPad sound: ' + (S.sound[S.mode] ? 'on' : 'off'); e.setAttribute('aria-pressed', S.sound[S.mode]); },
   voice: () => { S.voice = !S.voice; save(); hush(); draw(); },
-  mic: micOn, unmute, check: () => { check = { t: 0 }; matching = false; grown(); }, match: () => { matching = true; check = null; grown(); }, clear: () => { if (!sure) { sure = true; grown(); return; } sure = false; S.done = {}; save(); grown('Stars erased.'); },
+  mic: micOn, unmute, check: () => { check = { t: 0 }; matching = false; grown(); }, match: () => { matching = true; check = null; grown(); }, clear: () => { if (!sure) { sure = true; grown(); return; } sure = false; P().done = {}; save(); grown('Stars erased.'); },
   mode: m => { if (S.mode === m) return; S.mode = m; save(); if (m === 'phones') { wanted = false; micOff(); session('playback'); } else session('auto'); if (R && !R.end && item().t === 'play') begin(); else draw(); }
 };
-document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; const [a, v] = b.dataset.a.split(':'); if (a !== 'unmute') wakeSound(); DO[a](v); });
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); awake(); if (!b) return; const [a, v] = b.dataset.a.split(':'); if (a !== 'unmute') wakeSound(); DO[a](v); });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { if (wanted && S.mode === 'loud') micOn(); return; } hush(); micOff();
+  if (!document.hidden) { awake(); if (wanted && S.mode === 'loud') micOn(); return; } hush(); micOff();
   if (R) { clearTimeout(R.timer); R.playing = R.auto = false; if (R.stage === 'watch') R.stage = 'ready'; } draw();
 });
 const ro = new ResizeObserver(() => { if (R?.stage === 'fall') { size(); paint(); } }); ro.observe($('stage'));
 document.fonts?.ready.then(() => { if (R?.stage === 'fall') paint(); });
 if (S.mode === 'phones') session('playback');
 const was = here(); if (was?.id) open(was.id, was.i); else drawHome();
-window.__state = () => ({ R, S, mic: !!mic, track: mic?.track, deafFor: deaf - performance.now(), talking: !!line });     // for tests
+if (!R) { if (!P().name) edit(S.who); else if (S.players.length > 1 && !picked(true)) picker(); }
+awake(); try { navigator.storage?.persist?.().catch(() => {}); } catch (e) {}
+window.__state = () => ({ R, S, P: P(), lock: !!lock, idle: ms => { used -= ms; rest(); }, mic: !!mic, track: mic?.track, deafFor: deaf - performance.now(), talking: !!line });     // for tests
 }
