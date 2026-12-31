@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Piano Buddy</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-title" content="Piano Buddy">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="home"></div>
+<div id="run" hidden>
+  <div class="head" id="head"></div>
+  <div class="tools row" id="tools"></div>
+  <div id="stage" aria-live="polite"></div>
+  <div id="kb" role="img" aria-label="Drawing of a 44 key keyboard, F to C"></div>
+</div>
+<div id="muted" hidden><p>I can't hear you. The microphone went quiet.</p><button data-a="unmute" class="go big">Listen again</button></div>
+<dialog id="grown"></dialog>
+<script src="music.js"></script>
+<script src="lessons.js"></script>
+<script src="pics.js"></script>
+<script src="voice.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,345 @@
+/* The app. No accounts, no server: progress is kept in this browser only. */
+{
+const $ = i => document.getElementById(i);
+const KEY = 'pianobuddy.v1';
+/* ---- Saved choices and stars ---- */
+const S = { mode: 'loud', sound: { loud: true, phones: false }, voice: true, bpm: 50, done: {}, base: 41 };
+try { const o = JSON.parse(localStorage.getItem(KEY)); if (o) Object.assign(S, o, { sound: { ...S.sound, ...o.sound } }); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+/* Allowing the microphone can reload the page, so remember where we were */
+const here = v => { try { if (v === undefined) return JSON.parse(sessionStorage.getItem(KEY)); v ? sessionStorage.setItem(KEY, JSON.stringify(v)) : sessionStorage.removeItem(KEY); } catch (e) { return null; } };
+
+/* ---- Keyboard drawing ---- */
+const els = [...Array(KEYS).keys()].map(k => {
+  const e = document.createElement('div'), [l, w] = box(k);
+  e.className = black(k) ? 'b' : 'w'; e.style.left = l + '%'; e.style.width = w + '%';
+  $('kb').append(e); return e;
+});
+const mark = (cls, keys) => { const s = new Set([].concat(keys)); els.forEach((e, i) => e.classList.toggle(cls, s.has(i))); };
+const wipe = () => ['on', 'want', 'found', 'oops'].forEach(c => mark(c, []));
+function fingers(notes = []) { // letters on the white keys, and a dot with the finger to use
+  const f = {}; for (const n of notes) f[n.key] = f[n.key] && f[n.key] !== n.finger ? '' : n.finger;
+  els.forEach((e, k) => e.innerHTML = (f[k] ? `<span class="dot">${f[k]}</span>` : '') + (black(k) ? '' : nameOf(k)));
+}
+
+/* ---- Sound out ---- */
+let out = null, deaf = 0;                       // deaf: ignore the microphone until this time, so the app never hears itself
+const session = t => { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch (e) {} };
+const cx = () => { // one sound engine at a time: the microphone's own while listening
+  if (mic) return mic.ctx;
+  if (!out) out = new (window.AudioContext || window.webkitAudioContext)();
+  return out;
+};
+function wakeSound() { const c = cx(); if (c.state !== 'running') c.resume().catch(() => {}); return c; }
+function tone(key, secs) {
+  if (!S.sound[S.mode]) return;
+  const c = wakeSound(), t = c.currentTime, d = Math.max(.3, secs), v = c.createGain();
+  v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(.32, t + .008); v.gain.exponentialRampToValueAtTime(.001, t + d);
+  v.connect(c.destination);
+  for (const [h, a] of [[1, 1], [2, .35], [3, .12]]) {
+    const o = c.createOscillator(), g = c.createGain(); g.gain.value = a;
+    o.frequency.value = h * 440 * 2 ** ((S.base + key - 69) / 12); o.connect(g); g.connect(v); o.start(t); o.stop(t + d + .05);
+  }
+  deaf = Math.max(deaf, performance.now() + d * 1000 + 350);
+}
+/* Recorded lines, never speechSynthesis: on iPad that mutes the microphone (WebKit bug 218815) */
+const clips = {}; let line = null, turnNo = 0;
+async function speak(text) {
+  hush(); if (!S.voice || !VOICE[text]) return;
+  const mine = turnNo, asked = performance.now(), c = wakeSound();
+  try {
+    if (!clips[text]) clips[text] = await c.decodeAudioData(Uint8Array.from(atob(VOICE[text]), x => x.charCodeAt(0)).buffer);
+    await c.resume();
+    if (mine !== turnNo || c !== cx() || performance.now() - asked > 2500) return;   // moved on, or no tap yet
+    line = c.createBufferSource(); line.buffer = clips[text]; line.connect(c.destination); line.start();
+    deaf = Math.max(deaf, performance.now() + line.buffer.duration * 1000 + 350);
+  } catch (e) {}
+}
+const hush = () => { turnNo++; if (!line) return; try { line.stop(); } catch (e) {} line = null; deaf = Math.min(deaf, performance.now() + 250); };
+
+/* ---- Listening ---- */
+let mic = null, micBusy = false, micNote = '', wanted = false;   // wanted: listening was on, so bring it back
+const muted = () => { $('muted').hidden = !(mic && mic.track.muted); };
+async function unmute() { // from a tap: ask Safari to unmute, and if that is not enough, start the microphone afresh
+  const m = mic; if (!m) return micOn();
+  try { await Promise.race([navigator.mediaSession?.setMicrophoneActive?.(true), new Promise(r => setTimeout(r, 700))]); } catch (e) {}
+  if (mic === m && m.track.muted) { micOff(); await micOn(); }
+  mic?.ctx.resume().catch(() => {}); muted();
+}
+async function micOn() {
+  if (mic || micBusy) return;
+  if (!navigator.mediaDevices?.getUserMedia) { micNote = 'This browser gives the page no microphone. Open the link in Safari.'; draw(); return; }
+  micBusy = true; micNote = ''; session('auto');       // 'playback' would block the microphone on iPad
+  if (out) { out.close().catch(() => {}); out = null; }
+  let ctx, stream;
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)(); ctx.resume();
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+    catch (e) { if (e.name === 'NotAllowedError' || e.name === 'NotFoundError') throw e; stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    if (S.mode !== 'loud' || document.hidden) throw new Error('left');
+    await ctx.resume();
+    const an = ctx.createAnalyser(), z = ctx.createGain(); an.fftSize = 4096; z.gain.value = 0;
+    const hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter();   // drop rumble and hiss that a piano note doesn't need
+    hp.type = 'highpass'; hp.frequency.value = 75; lp.type = 'lowpass'; lp.frequency.value = 4000;
+    ctx.createMediaStreamSource(stream).connect(hp); hp.connect(lp); lp.connect(an); an.connect(z); z.connect(ctx.destination);
+    const track = stream.getAudioTracks()[0];
+    mic = { ctx, stream, track, an, buf: new Float32Array(4096), ear: new Ear(), raf: 0 };
+    wanted = true; track.onended = () => { micOff(); draw(); };
+    track.onmute = () => setTimeout(muted, 600); track.onunmute = muted; muted();
+    mic.raf = requestAnimationFrame(listen);
+  } catch (e) {
+    stream?.getTracks().forEach(t => t.stop()); ctx?.close();
+    if (e.message !== 'left') micNote = e.name === 'NotAllowedError'
+      ? 'The microphone is blocked. If you just allowed it, tap again. If not, open the page in Safari and check its microphone setting.' : 'The microphone did not start.';
+  }
+  micBusy = false; draw();
+}
+function micOff() {
+  if (!mic) return;
+  const m = mic; mic = null; line = null; cancelAnimationFrame(m.raf); m.track.onended = m.track.onmute = m.track.onunmute = null;
+  m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); muted();
+}
+function listen(now) {
+  if (!mic) return;
+  mic.raf = requestAnimationFrame(listen);
+  mic.an.getFloatTimeDomainData(mic.buf);
+  const n = mic.ear.feed(mic.buf, mic.ctx.sampleRate, now), m = $('meter');
+  if (m) { m.style.setProperty('--l', Math.min(100, Math.max(0, (Math.log10(mic.ear.level + 1e-5) + 3.6) * 38)) + '%'); const w = now < deaf ? 'Wait' : 'Listening'; if (m.previousSibling.textContent !== w) m.previousSibling.textContent = w; }
+  if (check && now >= deaf) soundCheck(n, now);
+  if (n && now >= deaf) onNote(n);
+}
+
+/* ---- What is on screen ---- */
+let R = null;                                    // the open lesson or song: {id, name, items, i, ...}
+const item = () => R.items[R.i];
+const btn = (a, label, cls = '', extra = '') => `<button data-a="${a}" class="${cls}" ${extra}>${label}</button>`;
+const press = on => `aria-pressed="${!!on}"`;
+const modeSeg = () => `<div class="seg">${btn('mode:loud', 'Out loud', '', press(S.mode === 'loud'))}${btn('mode:phones', 'Headphones', '', press(S.mode === 'phones'))}</div>`;
+const STAR = '<svg class="star" viewBox="-16 -16 32 32" aria-label="Done"><path d="M0-14 4-4 14-4 6 3 9 13 0 7-9 13-6 3-14-4-4-4Z"/></svg>';
+
+function draw() { R ? drawRun() : drawHome(); }
+function drawHome() {
+  $('run').hidden = true; $('home').hidden = false;
+  const next = LESSONS.findIndex(l => !S.done[l.id]);
+  $('home').innerHTML = `<div class="top">${PICS.buddy}<h1>Piano Buddy</h1>${modeSeg()}${btn('voice', S.voice ? 'Voice: on' : 'Voice: off')}${btn('grown', 'For grown-ups')}</div>
+  <div class="note">${S.mode === 'loud'
+    ? `<p>${mic ? 'I am listening. Put me close to the keyboard and pick a lesson.' : micNote || 'Out loud: I listen to your keyboard and wait for the right key.'}</p>${mic ? '' : btn('mic', 'Turn on listening', 'go')}`
+    : '<p>Headphones: plug them into the keyboard. Watch the notes fall, and play along on your keys.</p>'}</div>
+  <h2 style="margin-top:0">Lessons</h2>
+  <div class="lessons">${LESSONS.map((l, i) => btn('open:' + l.id, `${S.done[l.id] ? STAR : ''}<b>${i + 1}</b>${l.name}`, 'lesson' + (i === next ? ' next' : '') + ([0, 1, 3, 4, 5, 7, 8].includes(i) ? ' bk' : ''))).join('')}</div>
+  <h2>Songs</h2>
+  <div class="songs">${SONGS.map(s => btn('open:' + s.id, `<span>${s.name}<small>${['', 'Easier', 'Medium', 'Harder'][s.level]}</small></span>${S.done[s.id] ? STAR : ''}`, 'song')).join('')}</div>`;
+}
+function open(id, i = 0) {
+  const l = LESSONS.find(x => x.id === id), s = SONGS.find(x => x.id === id);
+  if (!l && !s) return home();
+  R = l ? { id, name: l.name, items: l.items, i: Math.min(i, l.items.length - 1) } : { id, name: s.name, song: true, items: [{ t: 'play', ...s }], i: 0 };
+  start();
+}
+function home() { stopAll(); R = null; here(null); drawHome(); scrollTo(0, 0); }
+const PAUSE = 3000;                              // how long a win stays up before the app moves on by itself
+function start(go) { // begin the current step; go = carry on without waiting for a tap
+  stopAll(); here({ id: R.id, i: R.i });
+  const it = item(); R.stage = ''; R.found = []; R.hint = ''; R.show = !!it.show;
+  if (it.t === 'play') { R.lines = parseAll(it.lines); R.sel = R.lines.length > 1 ? 0 : 'all'; begin(go); }
+  else draw();
+  if (it.say) speak(it.say);
+  if (it.t === 'hand') speak('Hand check. Round hand, level wrist, soft shoulders.');
+}
+function stopAll() { clearTimeout(R?.timer); if (R) R.playing = false; hush(); wipe(); }
+const notesNow = () => { // the chosen line, or everything, starting at beat 0
+  const a = R.sel === 'all' ? R.lines.flat() : R.lines[R.sel], z = a[0].at; return a.map(n => ({ ...n, at: n.at - z }));
+};
+function begin(go) { // begin or restart a tune; go = start it straight away
+  clearTimeout(R.timer); wipe(); R.notes = notesNow(); R.n = 0; R.hint = ''; R.playing = false; R.pos = -4; R.idx = 0;
+  R.stage = S.mode === 'phones' ? 'fall' : 'ready'; draw();
+  if (!go) return;
+  if (S.mode === 'phones') fall(); else if (go === 'turn' || (R.song && R.sel === 'all')) turn(); else watch();
+}
+
+/* Out loud: the app plays the line, then waits for each key */
+function watch() {
+  clearTimeout(R.timer); hush(); wipe(); R.stage = 'watch'; R.n = -1; R.hint = ''; draw();
+  const me = R, beat = 60000 / S.bpm; let t = performance.now() + 500;
+  const step = i => {
+    if (R !== me || R.stage !== 'watch') return;
+    if (i >= R.notes.length) { mark('on', []); R.timer = setTimeout(turn, 350); return; }
+    const n = R.notes[i], d = n.len * beat; R.n = i; mark('on', n.key); tiles(); tone(n.key, d / 1000 * .95);
+    t += d; R.timer = setTimeout(() => { mark('on', []); R.timer = setTimeout(() => step(i + 1), Math.max(0, t - performance.now())); }, d * .85);
+  };
+  R.timer = setTimeout(() => step(0), 500);
+}
+function turn() { R.stage = 'turn'; R.n = 0; R.hint = ''; draw(); }
+function onNote({ midi, fresh, clear }) {
+  const k = midi - S.base;
+  if (matching) { if (fresh) matched(midi); return; }
+  if (!R || $('grown').open) return;
+  const it = item();
+  if (it.t === 'find' && R.stage !== 'won') {
+    if (it.keys.includes(k)) { if (!R.found.includes(k)) { R.found.push(k); R.hint = ''; if (R.found.length === it.keys.length) win(); else draw(); } }
+    else if (fresh && clear > .92 && k >= 0 && k < KEYS) oops(k, 'I heard ' + sayKey(k) + '. Keep looking.');
+  } else if (it.t === 'play' && R.stage === 'turn') {
+    const want = R.notes[R.n].key, last = R.n ? R.notes[R.n - 1].key : -1;
+    if (k === want) { if (fresh || k !== last) right(); }
+    else if (fresh && clear > .92 && k >= 0 && k < KEYS)
+      oops(k, pcOf(k) === pcOf(want) ? 'Right letter! Now try the green ' + sayKey(want) + '.' : 'I heard ' + sayKey(k) + '. Look for the green key.');
+  }
+}
+function oops(k, text) { R.hint = text; mark('oops', k); const h = $('hint'); if (h) h.textContent = text; }
+function right() { R.n++; R.hint = ''; mark('oops', []); if (R.n >= R.notes.length) win(); else drawTurn(); }
+function win() {
+  clearTimeout(R.timer); R.playing = false; R.stage = 'won'; if (R.song && R.sel === 'all') { S.done[R.id] = 1; save(); }
+  R.auto = true; wipe(); draw(); const me = R; R.timer = setTimeout(() => { if (R === me && R.stage === 'won') next(); }, PAUSE);
+  speak(['You played it!', 'Nice playing!', 'You did it!'][Math.floor(Math.random() * 3)]);
+}
+function next() {
+  clearTimeout(R.timer);
+  if (R.song) { if (R.sel === 'all') return finish(); R.sel = R.sel + 1 < R.lines.length ? R.sel + 1 : 'all'; begin(true); return; }
+  if (R.i + 1 < R.items.length) { R.i++; start(true); } else finish();
+}
+function finish() { stopAll(); S.done[R.id] = 1; save(); R.end = true; here(null); draw(); speak(R.song ? 'You played the whole song!' : 'Lesson finished. Well done!'); }
+
+/* Drawing a lesson or song step */
+function tiles() {
+  const box = $('tiles'); if (!box) return;
+  box.querySelectorAll('.tile').forEach((e, i) => { e.className = 'tile' + (i < R.n ? ' did' : i === R.n ? ' cur' : ''); });
+  box.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
+}
+const tileRows = () => {
+  const rows = R.sel === 'all' ? R.lines : [R.lines[R.sel]];
+  return `<div class="tiles ${rows.length > 2 ? 'many' : ''}" id="tiles">${rows.map(r => `<div class="line">${r.map(n => `<div class="tile" style="width:${(rows.length > 2 ? 26 : 40) + (n.len - 1) * (rows.length > 2 ? 14 : 24)}px">${nameOf(n.key)}</div>`).join('')}</div>`).join('')}</div>`;
+};
+function drawTurn() {
+  tiles(); const n = R.notes[R.n]; mark('want', n.key);
+  $('cue').innerHTML = `<b>${nameOf(n.key)}</b><span>${n.left ? 'Left hand' : 'Right hand'}<br>finger ${n.finger}</span>`; $('hint').textContent = R.hint;
+}
+function drawRun() {
+  $('home').hidden = true; $('run').hidden = false;
+  const it = item(), play = it.t === 'play' && !R.end, st = $('stage'), loud = S.mode === 'loud';
+  $('head').innerHTML = `${btn('home', 'Home')}<h1>${R.name}${R.song || R.end ? '' : `, step ${R.i + 1} of ${R.items.length}`}</h1>${modeSeg()}`;
+  $('tools').innerHTML = (play && R.lines.length > 1 ? R.lines.map((l, i) => btn('sel:' + i, i + 1, '', press(R.sel === i) + ` aria-label="Line ${i + 1}"`)).join('') + btn('sel:all', 'Whole song', '', press(R.sel === 'all')) : '')
+    + (play ? [['Slow', 50], ['Medium', 70], ['Fast', 95]].map(([l, b]) => btn('bpm:' + b, l, '', press(S.bpm === b))).join('') + btn('sound', 'iPad sound: ' + (S.sound[S.mode] ? 'on' : 'off'), '', press(S.sound[S.mode])) : btn('voice', S.voice ? 'Voice: on' : 'Voice: off'))
+    + (loud && mic && !R.end ? '<span class="ear"><span>Listening</span><i id="meter"></i></span>' : '');
+  st.className = play && R.stage === 'fall' ? 'lane' : ''; wipe(); fingers(play ? R.notes : []);
+  const needMic = `<div class="row mid">${btn('mic', micBusy ? 'Starting' : 'Turn on listening', 'go big')}</div><p class="hint">${micNote}</p>`;
+  if (R.end) {
+    const n = LESSONS[LESSONS.findIndex(l => l.id === R.id) + 1];
+    st.innerHTML = `<div class="pic pop">${PICS.bow}</div><p class="say">${R.song ? 'You played ' + R.name + '!' : 'Lesson finished. You earned a star!'}</p><div class="row mid">${!R.song && n ? btn('open:' + n.id, 'Next lesson', 'go big') : ''}${btn('open:' + R.id, 'Play it again', 'big')}${btn('home', 'Home', 'big')}</div>`;
+  } else if (it.t === 'card') {
+    st.innerHTML = `<div class="pic">${PICS[it.pic]}</div><p class="say">${it.say}</p><div class="row mid">${btn('again', 'Say it again', 'big')}${btn('next', 'Next', 'go huge')}</div>`;
+  } else if (it.t === 'hand') {
+    st.innerHTML = `<div class="pic">${PICS.ball}</div><p class="say">Hand check! Round hand, level wrist, soft shoulders.</p><p style="margin:0">Show a grown-up your hands on the keys.</p><div class="row mid">${btn('next', 'Looks good', 'go huge')}</div>`;
+  } else if (it.t === 'find') {
+    const won = R.stage === 'won', left = it.keys.length - R.found.length;
+    mark('found', R.found); if (R.show && !won) mark('want', it.keys.filter(k => !R.found.includes(k)));
+    st.innerHTML = won ? wonView() : `<p class="say">${it.say}</p>` + (loud && !mic ? needMic : `${loud && it.keys.length > 1 ? `<p style="margin:0">${left} to go</p>` : ''}<p class="hint" id="hint">${R.hint}</p>`)
+      + `<div class="row mid">${R.show ? '' : btn('show', 'Show me', 'big')}${loud && mic ? btn('next', 'Skip', 'big') : btn('next', 'I played it', loud ? 'big' : 'go big')}</div>`;
+  } else if (R.stage === 'fall') {
+    st.innerHTML = `<canvas id="cv"></canvas><div id="msg"></div>${btn('played', 'I played it', 'floatbtn')}`;
+    $('tools').insertAdjacentHTML('afterbegin', btn('fall', R.playing ? 'Pause' : 'Play', 'go', 'id="fallbtn"') + btn('rewind', 'Start again'));
+    size(); paint();
+  } else if (R.stage === 'won') st.innerHTML = wonView();
+  else {
+    const head = `<p class="say">${R.song ? (R.sel === 'all' ? 'The whole song' : 'Line ' + (R.sel + 1)) : it.name}</p>`;
+    if (R.stage === 'ready') { mark('want', R.notes[0].key); st.innerHTML = head + tileRows() + `<div class="row mid">${btn('watch', 'Watch first', 'go big')}${btn('turn', 'My turn', 'big')}</div>`; }
+    else if (R.stage === 'watch') { st.innerHTML = `<p class="say">Watch and listen</p>` + tileRows() + `<div class="row mid">${btn('turn', 'My turn now', 'big')}</div>`; tiles(); }
+    else if (!mic) { st.innerHTML = head + tileRows() + needMic + `<div class="row mid">${btn('played', 'I played it', 'big')}</div>`; mark('want', R.notes[0].key); }
+    else { st.innerHTML = `${tileRows()}<div class="cue" id="cue"></div><p class="hint" id="hint"></p><div class="row mid">${btn('watch', 'Show me again')}${btn('skipnote', 'Skip this note')}</div>`; drawTurn(); }
+  }
+}
+const wonView = () => `<div class="pic pop">${PICS.buddy}</div><p class="say">You played it!</p><div class="row mid">${btn('redo', 'Play it again', 'big')}${btn('next', R.song && R.sel !== 'all' ? (R.sel + 1 < R.lines.length ? 'Next line' : 'Whole song') : 'Next', 'go huge' + (R.auto ? ' fill' : ''))}</div>`;
+
+/* ---- Falling notes ---- */
+const LEAD = 4; let W = 0, H = 0, g = null;
+const endAt = () => { const n = R.notes[R.notes.length - 1]; return n.at + n.len; };
+function size() { const c = $('cv'); if (!c) return; const r = c.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1); W = r.width; H = r.height; c.width = W * d; c.height = H * d; g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); }
+function paint() {
+  if (!$('cv') || !W || !H) return;
+  const beat = H / LEAD, it = item(), bar = it.bar || 4, first = R.lines[R.sel === 'all' ? 0 : R.sel][0].at, X = p => p * W / 100;
+  g.clearRect(0, 0, W, H);
+  for (const k of new Set(R.notes.map(n => n.key))) { const [l, w] = box(k); g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(X(l), 0, X(w), H); }
+  for (let b = Math.ceil(R.pos); b <= R.pos + LEAD; b++) { const strong = (((b + first - (it.up || 0)) % bar) + bar) % bar === 0; g.fillStyle = strong ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.16)'; g.fillRect(0, H - (b - R.pos) * beat - 1, W, 2); }
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const n of R.notes) {
+    const y1 = Math.min(H, H - (n.at - R.pos) * beat), y0 = H - (n.at + n.len - R.pos) * beat;
+    if (y1 < 0 || n.at + n.len < R.pos) continue;
+    const [l, w] = box(n.key), x = X(l) + 1, ww = X(w) - 2, top = Math.max(y0 + 3, -20), h = y1 - top - 2;
+    if (h <= 0) continue;
+    g.fillStyle = n.at <= R.pos ? '#fff3bf' : '#ffd23f'; g.beginPath(); g.roundRect(x, top, ww, h, Math.min(10, ww / 3, h / 2)); g.fill();
+    const t = nameOf(n.key), fs = Math.min(30, ww * (t.length > 1 ? .62 : .72), Math.max(14, h * .8));
+    g.fillStyle = '#2b0713'; g.font = `700 ${fs}px Fredoka,sans-serif`; if (h >= fs * .8) g.fillText(t, x + ww / 2, y1 - (h / 2 > fs ? fs * .75 : h / 2) - 1);
+  }
+  const now = R.notes.find(n => R.pos >= n.at && R.pos < n.at + n.len * .88), f = R.notes[0], idle = !R.playing && R.pos <= -LEAD;
+  mark('on', now ? now.key : []); mark('want', idle ? f.key : []);
+  document.querySelector('#stage [data-a=played]').className = !R.playing && R.pos >= endAt() ? 'go huge endbtn' : 'floatbtn';
+  $('msg').textContent = idle ? `${f.left ? 'Left' : 'Right'} hand, finger ${f.finger} on the green key. Tap Play.` : !R.playing && R.pos >= endAt() ? 'You made it to the end!' : !R.playing ? 'Paused' : R.pos < 0 ? String(Math.ceil(-R.pos)) : '';
+}
+function fall() {
+  if (R.playing) { R.playing = false; $('fallbtn').textContent = 'Play'; paint(); return; }
+  if (R.pos >= endAt()) { R.pos = -LEAD; R.idx = 0; }
+  R.playing = true; $('fallbtn').textContent = 'Pause'; const me = R, run = R.play = {}; let last = performance.now();
+  const tick = now => {
+    if (R !== me || !R.playing || R.play !== run) return;
+    R.pos += Math.min(.1, Math.max(0, now - last) / 1000) * S.bpm / 60; last = now;
+    while (R.idx < R.notes.length && R.notes[R.idx].at <= R.pos) { const n = R.notes[R.idx++]; tone(n.key, n.len * 60 / S.bpm); }
+    if (R.pos >= endAt()) { R.playing = false; $('fallbtn').textContent = 'Play'; }
+    paint(); if (R.playing) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/* ---- For grown-ups ---- */
+let matching = false, sure = false, check = null;
+const dB = v => Math.round(20 * Math.log10(v + 1e-6));
+function soundCheck(n, now) { // says whether a note came through, and how it compares with the room
+  const e = mic.ear, box = $('check'); if (!box) return;
+  if (e.run && e.run.t !== check.t && now - e.run.t < 100) check = { t: e.run.t, peak: 0, room: e.quiet, heard: '' };
+  if (!check.t) return;
+  if (now - check.t < 700) check.peak = Math.max(check.peak, e.level);
+  if (n && now - check.t < 900) check.heard = sayKey(((n.midi - S.base) % 12 + 12) % 12);
+  const text = check.heard ? `Heard ${check.heard}. That is loud enough.` : now - check.t > 900 ? 'I heard a sound, but not a clear note. Turn the keyboard up a little or move the iPad closer.' : '';
+  if (text) box.textContent = `${text} (note ${dB(check.peak)}, room ${dB(check.room)})`;
+}
+function grown(msg = '') {
+  $('grown').innerHTML = `<h2>For grown-ups</h2>
+  <h3>Setting up</h3><p>Out loud: headphones unplugged, plain piano sound, reverb off, iPad right beside the speakers. Headphones: plug them into the keyboard. They carry the keyboard only, not the iPad.</p>
+  <p>The keyboard switches itself off after a few quiet minutes. Holding TONE while turning it on stops that.</p>
+  <h3>Your part</h3><p>Ten minutes is plenty. Sit close for the first weeks. The app can't see hands, so check for round fingers, a level wrist and soft shoulders.</p>
+  <h3>Is the keyboard loud enough?</h3><p>${mic ? 'Tap the button, then play one note at the volume you like. Try again with the keyboard a little quieter to find how low you can go.' : 'Turn on listening from the home screen first, then come back here for a sound check.'}</p>
+  ${mic ? `<div class="row">${btn('check', 'Sound check')}<span id="check">${check ? 'Listening. Play one note.' : ''}</span></div>` : ''}
+  <h3>If the green key won't move on</h3><p>${mic ? 'Tap the button, then press the far left key once. The app learns how the keyboard is set.' : 'Turn on listening from the home screen first, then come back here to match the keyboard.'}</p>
+  <div class="row">${mic ? btn('match', matching ? 'Now press the far left key' : 'Match my keyboard') : ''}<span>${msg}</span></div>
+  <h3>Lessons from a real teacher</h3><p>Hoffman Academy is a separate website with free video lessons. A good match after lesson 6 here.</p><p><a class="btn" href="https://www.hoffmanacademy.com/" target="_blank" rel="noopener">Open Hoffman Academy</a></p>
+  <h3>Stars</h3><p>Stars are kept on this iPad only, in this browser. Clearing Safari's website data erases them.</p>
+  <div class="row">${btn('clear', sure ? 'Tap again to erase all stars' : 'Erase stars')}${btn('close', 'Close')}</div>`;
+  if (!$('grown').open) $('grown').showModal();
+}
+function matched(m) {
+  matching = false;
+  if (((m % 12) + 12) % 12 === 5) { S.base = m; save(); grown('Matched. Thank you!'); } else grown('That did not sound like an F. Try again, a little louder.');
+}
+$('grown').addEventListener('close', () => { matching = sure = false; check = null; draw(); });
+
+/* ---- Taps ---- */
+const DO = {
+  home, next, grown: () => { hush(); if (R) { clearTimeout(R.timer); } grown(); }, close: () => $('grown').close(),
+  open: id => open(id), again: () => speak(item().say), show: () => { R.show = true; draw(); },
+  watch, turn: () => { clearTimeout(R.timer); hush(); wipe(); turn(); }, redo: () => { if (item().t === 'play') begin('turn'); else start(); },
+  skipnote: right, played: win, fall, rewind: () => { R.playing = false; begin(); },
+  sel: v => { R.sel = v === 'all' ? v : +v; begin(); }, bpm: v => { S.bpm = +v; save(); document.querySelectorAll('[data-a^="bpm:"]').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === 'bpm:' + v)); },
+  sound: b => { S.sound[S.mode] = !S.sound[S.mode]; save(); const e = document.querySelector('[data-a=sound]'); e.textContent = 'iPad sound: ' + (S.sound[S.mode] ? 'on' : 'off'); e.setAttribute('aria-pressed', S.sound[S.mode]); },
+  voice: () => { S.voice = !S.voice; save(); hush(); draw(); },
+  mic: micOn, unmute, check: () => { check = { t: 0 }; matching = false; grown(); }, match: () => { matching = true; check = null; grown(); }, clear: () => { if (!sure) { sure = true; grown(); return; } sure = false; S.done = {}; save(); grown('Stars erased.'); },
+  mode: m => { if (S.mode === m) return; S.mode = m; save(); if (m === 'phones') { wanted = false; micOff(); session('playback'); } else session('auto'); if (R && !R.end && item().t === 'play') begin(); else draw(); }
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; const [a, v] = b.dataset.a.split(':'); if (a !== 'unmute') wakeSound(); DO[a](v); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { if (wanted && S.mode === 'loud') micOn(); return; } hush(); micOff();
+  if (R) { clearTimeout(R.timer); R.playing = R.auto = false; if (R.stage === 'watch') R.stage = 'ready'; } draw();
+});
+const ro = new ResizeObserver(() => { if (R?.stage === 'fall') { size(); paint(); } }); ro.observe($('stage'));
+document.fonts?.ready.then(() => { if (R?.stage === 'fall') paint(); });
+if (S.mode === 'phones') session('playback');
+const was = here(); if (was?.id) open(was.id, was.i); else drawHome();
+window.__state = () => ({ R, S, mic: !!mic, track: mic?.track, deafFor: deaf - performance.now(), talking: !!line });     // for tests
+}
