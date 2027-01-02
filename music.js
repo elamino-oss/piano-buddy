@@ -7,18 +7,27 @@ const box = k => { // left edge and width of a key, in percent
   if (!black(k)) return [WHITES.indexOf(k) * WW, WW];
   const w = WW * .6; return [(WHITES.indexOf(k - 1) + 1) * WW - w / 2, w];
 };
-const SPOT = { C: 19, 'C#': 20, D: 21, 'D#': 22, E: 23, F: 24, 'F#': 25, G: 26, 'G#': 27, A: 28, 'A#': 29, B: 30, c: 31, g: 14, a: 16, b: 18 };
-/* "E3 C1*2" becomes [{key, finger, len, at}] */
+const SPOT = { C: 19, 'C#': 20, D: 21, 'D#': 22, E: 23, F: 24, 'F#': 25, G: 26, 'G#': 27, A: 28, 'A#': 29, B: 30, c: 31, g: 14, a: 16, b: 18, d: 33 };
+/* "E3 C1*2" becomes [{key, finger, len, at, left}], with .rests, .from and .end.
+   r is a rest. L and R switch hands inside a line. " & " adds a second part that plays at the same time. */
 function parse(line, from = 0) {
-  const left = line.startsWith('L '); let at = from;
-  return (left ? line.slice(2) : line).trim().split(/\s+/).map(w => {
-    const m = w.match(/^([A-Ga-g]#?)([1-5])(?:\*([\d.]+))?$/);
-    if (!m || SPOT[m[1]] === undefined) throw new Error('Bad note ' + w);
-    const n = { key: SPOT[m[1]] - (left ? 12 : 0), finger: +m[2], len: +(m[3] || 1), at, left };
-    at += n.len; return n;
-  });
+  const notes = [], rests = []; let end = from;
+  for (const part of line.split(' & ')) {
+    let at = from, left = false;
+    for (const w of part.trim().split(/\s+/)) {
+      if (w === 'L' || w === 'R') { left = w === 'L'; continue; }
+      const q = w.match(/^r(?:\*([\d.]+))?$/), m = w.match(/^([A-Ga-g]#?)([1-5])(?:\*([\d.]+))?$/);
+      if (q) { const len = +(q[1] || 1); rests.push({ rest: true, len, at, left }); at += len; continue; }
+      if (!m || SPOT[m[1]] === undefined) throw new Error('Bad note ' + w);
+      const n = { key: SPOT[m[1]] - (left ? 12 : 0), finger: +m[2], len: +(m[3] || 1), at, left };
+      at += n.len; notes.push(n);
+    }
+    end = Math.max(end, at);
+  }
+  notes.sort((a, b) => a.at - b.at || a.left - b.left);
+  return Object.assign(notes, { rests, from, end, two: line.includes(' & ') });
 }
-const parseAll = lines => { let at = 0; return lines.map(l => { const r = parse(l, at), z = r[r.length - 1]; at = z.at + z.len; return r; }); };
+const parseAll = lines => { let at = 0; return lines.map(l => { const r = parse(l, at); at = r.end; return r; }); };
 
 const CLEAR = .72;
 /* Pitch finder: how well does the sound match itself a moment later? First strong match wins. */

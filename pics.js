@@ -10,7 +10,30 @@ const PICS = (() => {
   const svg = (w, h, s) => `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true" font-family="Fredoka,sans-serif">${s}</svg>`;
   const word = (x, y, t, c = '#fff', s = 24) => `<text x="${x}" y="${y}" text-anchor="middle" font-size="${s}" font-weight="700" fill="${c}">${t}</text>`;
   const buddy = (x = 0, y = 0, k = 1) => `<g transform="translate(${x} ${y}) scale(${k})"><path d="M92 92V12Q96 34 122 42 138 50 128 76 126 58 104 52V92Z" fill="#ffd23f" stroke="${line}" stroke-width="4" stroke-linejoin="round"/><ellipse cx="62" cy="100" rx="46" ry="36" fill="#ffd23f" stroke="${line}" stroke-width="4"/><circle cx="46" cy="94" r="5.5" fill="${line}"/><circle cx="76" cy="94" r="5.5" fill="${line}"/><path d="M50 107Q61 119 72 107" fill="none" stroke="${line}" stroke-width="4" stroke-linecap="round"/><circle cx="36" cy="106" r="6" fill="#ff8d7a"/><circle cx="87" cy="106" r="6" fill="#ff8d7a"/></g>`;
-  return {
+  /* Notes on five lines. Our own clef: a curl around the G line */
+  const STEP = { C: -2, D: -1, E: 0, F: 1, G: 2, A: 3 };
+  const staff = (items, cur = -1, k = 1) => { // items: [{name, len, rest}], cur = how many are done
+    const gap = 44, y = s => 78 - s * 8, w = 62 + items.length * gap;
+    const lines = [0, 2, 4, 6, 8].map(s => `<path d="M6 ${y(s)}H${w - 4}" stroke="${line}" stroke-width="2"/>`).join('');
+    const clef = `<path d="M30 62C22 62 22 74 32 74 46 74 46 53 31 53 14 53 14 79 33 79 52 79 48 44 38 30 30 19 36 4 41 10 48 20 22 36 22 60M36 22 43 96C44 106 30 106 31 97" transform="translate(-4 0)" fill="none" stroke="${line}" stroke-width="3.6" stroke-linecap="round"/>`;
+    const notes = items.map((n, i) => {
+      const x = 76 + i * gap, c = i === cur ? '#0b7a5c' : line;
+      if (n.rest) return `<path d="M${x - 5} 30 ${x + 5} 44 ${x - 3} 54 ${x + 6} 68Q${x - 8} 62 ${x + 1} 78" fill="none" stroke="${c}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>`;
+      const s = STEP[n.name], Y = y(s), hollow = n.len >= 2;
+      return (s === -2 ? `<path d="M${x - 15} ${Y}H${x + 15}" stroke="${c}" stroke-width="2.5"/>` : '')
+        + `<ellipse cx="${x}" cy="${Y}" rx="9.5" ry="7" transform="rotate(-18 ${x} ${Y})" fill="${hollow ? '#fff' : c}" stroke="${c}" stroke-width="${hollow ? 3.4 : 1.5}"/>`
+        + (n.len < 4 ? `<path d="M${x + 8.5} ${Y - 3}V${Y - 46}${n.len < 1 ? 'q2 12 11 20' : ''}" fill="none" stroke="${c}" stroke-width="2.8"/>` : '')
+        + (n.len === 1.5 || n.len === 3 ? `<circle cx="${x + 16}" cy="${Y - 4}" r="2.8" fill="${c}"/>` : '');
+    }).join('');
+    const back = items.map((n, i) => i > cur ? '' : `<rect x="${57 + i * gap}" y="4" width="38" height="104" rx="10" fill="${i === cur ? '#7be0c3' : '#ffd23f'}"/>`).join('');
+    return `<svg class="staff" viewBox="0 0 ${w} 112" style="aspect-ratio:${w}/112" aria-hidden="true"><rect width="${w}" height="112" rx="12" fill="#fff"/>${back}${lines}${clef}${notes}</svg>`;
+  };
+  return { staff,
+    rest: svg(330, 130, [10, 84, 232].map(x => `<rect x="${x}" y="24" width="62" height="54" rx="12" fill="#ffd23f"/>`).join('') + `<rect x="159" y="25.5" width="60" height="51" rx="12" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="6 6"/><path d="M184 32 194 46 186 54 195 66Q181 61 190 74" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>` + word(41, 60, '1', line) + word(115, 60, '2', line) + word(263, 60, '4', line) + word(189, 110, 'shh, 3')),
+    three: svg(330, 130, [0, 1, 2, 3, 4, 5].map(i => `<circle cx="${32 + i * 53}" cy="56" r="${i % 3 ? 17 : 25}" fill="${i % 3 ? '#fff' : '#ffd23f'}"/>` + word(32 + i * 53, 64, i % 3 + 1, line) + (i % 3 ? '' : word(32 + i * 53, 112, 'strong', '#fff', 18))).join('')),
+    gplace: svg(346, 190, keys(9, [0, 1, 3, 4, 5, 7], { w4: '#ffd23f', w5: '#fff3bf', w6: '#fff3bf', w7: '#fff3bf', w8: '#fff3bf' }) + word(19, 138, 'C', line, 20) + [1, 2, 3, 4, 5].map((f, i) => word(171 + i * 38, 138, f, line)).join('') + word(171, 180, 'G') + word(44, 180, 'middle C', '#fff', 18)),
+    dplace: svg(270, 190, keys(7, [0, 1, 3, 4, 5], { w1: '#ffd23f', w2: '#fff3bf', w3: '#fff3bf', w4: '#fff3bf', w5: '#fff3bf' }) + [1, 2, 3, 4, 5].map((f, i) => word(57 + i * 38, 138, f, line)).join('') + word(57, 180, 'D') + word(209, 180, 'A')),
+    staffC: staff([{ name: 'C', len: 1 }]), staffG: staff([{ name: 'G', len: 1 }]), steps: staff(['C', 'D', 'E'].map(name => ({ name, len: 1 }))),
     buddy: svg(140, 145, buddy()),
     bow: svg(300, 190, `<ellipse cx="150" cy="172" rx="130" ry="14" fill="#360817"/>${buddy(70, 20, 1.05)}${[[30, 50], [255, 40], [268, 110], [22, 118]].map(([x, y]) => `<path transform="translate(${x} ${y})" d="M0-14 4-4 14-4 6 3 9 13 0 7-9 13-6 3-14-4-4-4Z" fill="#7be0c3"/>`).join('')}`),
     hands: svg(396, 240, hand(5, true) + hand(240, false) + word(76, 234, 'Left') + word(320, 234, 'Right')),

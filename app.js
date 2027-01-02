@@ -34,11 +34,11 @@ const mark = (cls, keys) => { const s = new Set([].concat(keys)); els.forEach((e
 const wipe = () => ['on', 'want', 'found', 'oops'].forEach(c => mark(c, []));
 function fingers(notes = []) { // letters on the white keys, and a dot with the finger to use
   const f = {}; for (const n of notes) f[n.key] ??= n.finger;
-  const used = Object.keys(f).map(Number).filter(k => !black(k)).sort((a, b) => a - b);
+  for (const left of [false, true]) { const used = notes.filter(n => !!n.left === left).map(n => n.key).filter((k, i, a) => !black(k) && a.indexOf(k) === i).sort((a, b) => a - b);
   used.forEach((k, i) => { // a key skipped inside a resting hand still gets its finger: 2, blank, 4 becomes 2, 3, 4
     if (!i) return; const a = WHITES.indexOf(used[i - 1]), b = WHITES.indexOf(k), from = f[used[i - 1]], step = Math.sign(f[k] - from);
-    if (Math.abs(f[k] - from) === b - a) for (let w = a + 1; w < b; w++) f[WHITES[w]] = from + step * (w - a);
-  });
+    if (Math.abs(f[k] - from) === b - a) for (let w = a + 1; w < b; w++) f[WHITES[w]] ??= from + step * (w - a);
+  }); }
   els.forEach((e, k) => e.innerHTML = (f[k] ? `<span class="dot">${f[k]}</span>` : '') + (black(k) ? '' : nameOf(k)));
 }
 let dotted = null;
@@ -150,10 +150,10 @@ function drawHome() {
   <div class="note">${S.mode === 'loud'
     ? `<p>${mic ? 'I am listening. Put me close to the keyboard and pick a lesson.' : micNote || 'Out loud: I listen to your keyboard and wait for the right key.'}</p>${mic ? '' : btn('mic', 'Turn on listening', 'go')}`
     : '<p>Headphones: plug them into the keyboard. Watch the notes fall, and play along on your keys.</p>'}</div>
-  <h2 style="margin-top:0">Lessons</h2>
-  <div class="lessons">${LESSONS.map((l, i) => btn('open:' + l.id, `${P().done[l.id] ? STAR : ''}<b>${i + 1}</b>${l.name}`, 'lesson' + (i === next ? ' next' : '') + ([0, 1, 3, 4, 5, 7, 8].includes(i) ? ' bk' : ''))).join('')}</div>
-  <h2>Songs</h2>
-  <div class="songs">${SONGS.map(s => btn('open:' + s.id, `<span>${s.name}<small>${['', 'Easier', 'Medium', 'Harder'][s.level]}</small></span>${P().done[s.id] ? STAR : ''}`, 'song')).join('')}</div>`;
+  ${(LESSONS.slice(0, 10).every(l => P().done[l.id]) ? [10, 0] : [0, 10]).map(a => `<h2>Lessons ${a + 1} to ${a + 10}</h2>
+  <div class="lessons">${LESSONS.slice(a, a + 10).map((l, i) => btn('open:' + l.id, `${P().done[l.id] ? STAR : ''}<b>${a + i + 1}</b>${l.name}`, 'lesson' + (a + i === next ? ' next' : '') + ([0, 1, 3, 4, 5, 7, 8].includes(i) ? ' bk' : ''))).join('')}</div>
+  <h2>Songs${a ? ' to go with them' : ''}</h2>
+  <div class="songs">${SONGS.filter(s => a ? s.after : !s.after).map(s => btn('open:' + s.id, `<span>${s.name}<small>${['', 'Easier', 'Medium', 'Harder'][s.level]}${s.after ? ', after lesson ' + s.after : ''}</small></span>${P().done[s.id] ? STAR : ''}`, 'song')).join('')}</div>`).join('')}`;
 }
 /* ---- Who is playing ---- */
 const who = document.createElement('dialog'); who.id = 'who'; document.body.append(who);
@@ -204,28 +204,33 @@ function start(go) { // begin the current step; go = carry on without waiting fo
 }
 function stopAll() { clearTimeout(R?.timer); if (R) R.playing = false; hush(); wipe(); }
 const notesNow = () => { // the chosen line, or everything, starting at beat 0
-  const a = R.sel === 'all' ? R.lines.flat() : R.lines[R.sel], z = a[0].at; return a.map(n => ({ ...n, at: n.at - z }));
+  const a = R.sel === 'all' ? R.lines.flat() : R.lines[R.sel], z = startAt(); return a.map(n => ({ ...n, at: n.at - z }));
 };
+const startAt = () => R.lines[R.sel === 'all' ? 0 : R.sel].from;
+const group = i => R.notes.filter(n => n.at === R.notes[i].at);        // the keys that go down together at note i
+const ringing = i => R.notes.filter(n => n.at < R.notes[i].at && n.at + n.len > R.notes[i].at);   // the other hand, still holding
 function begin(go) { // begin or restart a tune; go = start it straight away
   clearTimeout(R.timer); wipe(); R.notes = notesNow(); R.n = 0; R.hint = ''; R.playing = false; R.pos = -4; R.idx = 0;
-  R.stage = S.mode === 'phones' ? 'fall' : 'ready'; draw();
-  if (!go) return;
-  if (S.mode === 'phones') fall(); else if (go === 'turn' || (R.song && R.sel === 'all')) turn(); else watch();
+  const read = item().read; R.stage = S.mode === 'phones' && !read ? 'fall' : 'ready'; draw();
+  if (!go || (read && S.mode === 'phones')) return;
+  if (S.mode === 'phones') fall(); else if (go === 'turn' || read || (R.song && R.sel === 'all')) turn(); else watch();
 }
 
 /* Out loud: the app plays the line, then waits for each key */
 function watch() {
   clearTimeout(R.timer); hush(); wipe(); R.stage = 'watch'; R.n = -1; R.hint = ''; draw();
-  const me = R, beat = 60000 / P().bpm; let t = performance.now() + 500;
+  const me = R, beat = 60000 / P().bpm, t0 = performance.now() + 500, t = at => t0 + at * beat;
   const step = i => {
     if (R !== me || R.stage !== 'watch') return;
-    if (i >= R.notes.length) { mark('on', []); R.timer = setTimeout(turn, 350); return; }
-    const n = R.notes[i], d = n.len * beat; R.n = i; mark('on', n.key); dots(i); tiles(); tone(n.key, d / 1000 * .95);
-    t += d; R.timer = setTimeout(() => { mark('on', []); R.timer = setTimeout(() => step(i + 1), Math.max(0, t - performance.now())); }, d * .85);
+    if (i >= R.notes.length) { mark('on', []); R.timer = setTimeout(S.mode === 'phones' ? () => begin() : turn, 350); return; }
+    const g = group(i), held = ringing(i), j = i + g.length, end = Math.max(...g.map(n => n.at + n.len)), to = R.notes[j] ? R.notes[j].at : end;
+    R.n = i; mark('on', [...g, ...held].map(n => n.key)); dots(i); tiles(); g.forEach(n => tone(n.key, n.len * beat / 1000 * .95));
+    const off = Math.min(to, ...g.map(n => n.at + n.len));   // lift early so a repeated key blinks; a long note in the other hand stays lit
+    R.timer = setTimeout(() => { mark('on', [...g, ...held].filter(n => n.at + n.len > to).map(n => n.key)); R.timer = setTimeout(() => step(j), Math.max(0, t(to) - performance.now())); }, (off - g[0].at) * beat * .85);
   };
-  R.timer = setTimeout(() => step(0), 500);
+  R.timer = setTimeout(() => step(0), 500 + R.notes[0].at * beat);
 }
-function turn() { R.stage = 'turn'; R.n = 0; R.hint = ''; draw(); }
+function turn() { R.stage = 'turn'; R.n = 0; R.hint = ''; R.peek = false; R.grace = 0; R.heard = -1; R.before = []; draw(); }
 function onNote({ midi, fresh, clear }) {
   awake();
   const k = midi - S.base;
@@ -236,14 +241,20 @@ function onNote({ midi, fresh, clear }) {
     if (it.keys.includes(k)) { if (!R.found.includes(k)) { R.found.push(k); R.hint = ''; if (R.found.length === it.keys.length) win(); else draw(); } }
     else if (fresh && clear > .92 && k >= 0 && k < KEYS) oops(k, 'I heard ' + sayKey(k) + '. Keep looking.');
   } else if (it.t === 'play' && R.stage === 'turn') {
-    const want = R.notes[R.n].key, last = R.n ? R.notes[R.n - 1].key : -1;
+    const want = R.notes[R.n].key, last = R.n ? R.notes[R.n - 1].key : -1, now = performance.now();
+    if (R.lines.some(l => l.two)) { // two keys sounding: the ear can only name one of them, and not always in the right octave, so either counts
+      const pcs = a => a.map(n => pcOf(n.key)), g = pcs(group(R.n)), pc = pcOf(((k % 12) + 12) % 12);
+      if (now < R.grace && !g.includes(pc) && R.before.includes(pc)) return;      // the second hand landing a moment late
+      if (g.includes(pc) ? (fresh || pc !== R.heard) && now >= R.grace : fresh && now >= R.grace && pcs(ringing(R.n)).includes(pc)) { R.heard = pc; R.before = [...g, ...pcs(ringing(R.n))]; R.grace = now + (g.length > 1 ? 300 : 100); right(); return; }
+      if (now < R.grace || g.includes(pc) || R.before.includes(pc)) return;
+    }
     if (k === want) { if (fresh || k !== last) right(); }
     else if (fresh && clear > .92 && k >= 0 && k < KEYS)
-      oops(k, pcOf(k) === pcOf(want) ? 'Right letter! Now try the green ' + sayKey(want) + '.' : 'I heard ' + sayKey(k) + '. Look for the green key.');
+      oops(k, pcOf(k) === pcOf(want) ? 'Right letter! Now try the ' + (item().read ? 'other ' : 'green ') + sayKey(want) + '.' : 'I heard ' + sayKey(k) + (item().read ? '. Look at the note again.' : '. Look for the green key.'));
   }
 }
 function oops(k, text) { R.hint = text; mark('oops', k); const h = $('hint'); if (h) h.textContent = text; }
-function right() { R.n++; R.hint = ''; mark('oops', []); if (R.n >= R.notes.length) win(); else drawTurn(); }
+function right() { R.n += group(R.n).length; R.hint = ''; R.peek = false; mark('oops', []); if (R.n >= R.notes.length) win(); else drawTurn(); }
 function win() {
   clearTimeout(R.timer); R.playing = false; R.stage = 'won'; if (R.song && R.sel === 'all') { P().done[R.id] = 1; save(); }
   R.auto = true; wipe(); draw(); const me = R; R.timer = setTimeout(() => { if (R === me && R.stage === 'won') next(); }, PAUSE);
@@ -259,16 +270,32 @@ function finish() { stopAll(); P().done[R.id] = 1; save(); R.end = true; here(nu
 /* Drawing a lesson or song step */
 function tiles() {
   const box = $('tiles'); if (!box) return;
-  box.querySelectorAll('.tile').forEach((e, i) => { e.className = 'tile' + (i < R.n ? ' did' : i === R.n ? ' cur' : ''); });
+  const at = R.n < 0 ? -1 : R.n >= R.notes.length ? 1e9 : R.notes[R.n].at, z = startAt();
+  if (item().read) { // notes on lines: draw again with the current one lit
+    const rows = rowsNow(); box.innerHTML = rows.map(r => { const a = withRests(r), c = at < 0 ? -1 : a.findIndex(n => !n.rest && n.at - z >= at); return `<div class="line${c >= 0 && a[c].at - z === at ? ' now' : ''}">${staffRow(a, at < 0 ? -1 : c < 0 ? a.length : a[c].at - z === at ? c : a[0].at - z > at ? -1 : c)}</div>`; }).join('');
+    box.querySelector('.now')?.scrollIntoView({ block: 'nearest' }); return;
+  }
+  box.querySelectorAll('.tile').forEach(e => { const a = +e.dataset.at, c = e.classList; c.toggle('did', a < at); c.toggle('cur', a === at && !c.contains('rest')); });
   box.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
 }
+const rowsNow = () => R.sel === 'all' ? R.lines : [R.lines[R.sel]];
+const withRests = r => [...r, ...r.rests].sort((a, b) => a.at - b.at);
+const staffRow = (a, cur) => PICS.staff(a.map(n => ({ rest: n.rest, len: n.len, name: n.rest ? '' : nameOf(n.key) })), cur);
 const tileRows = () => {
-  const rows = R.sel === 'all' ? R.lines : [R.lines[R.sel]];
-  return `<div class="tiles ${rows.length > 2 ? 'many' : ''}" id="tiles">${rows.map(r => `<div class="line">${r.map(n => `<div class="tile" style="width:${(rows.length > 2 ? 26 : 40) + (n.len - 1) * (rows.length > 2 ? 14 : 24)}px">${nameOf(n.key)}</div>`).join('')}</div>`).join('')}</div>`;
+  const rows = rowsNow(), many = rows.length > 2 || (rows.length > 1 && rows[0].two), z = startAt();
+  if (item().read) return `<div class="tiles staffs ${rows.length > 1 ? 'many' : ''}" id="tiles">${rows.map(r => `<div class="line">${staffRow(withRests(r), -1)}</div>`).join('')}</div>`;
+  const tile = (n, w) => `<div class="tile${n.rest ? ' rest' : ''}${n.left ? ' lh' : ''}" data-at="${n.at - z}" style="width:${w}px">${n.rest ? '<i>rest</i>' : nameOf(n.key)}</div>`;
+  const row = a => `<div class="line">${a.map(n => tile(n, (many ? 26 : 40) + (n.len - 1) * (many ? 14 : 24))).join('')}</div>`;
+  const beat = many ? 34 : 58;     // both hands: widths follow the beats, so what sounds together lines up
+  const pair = r => `<div class="pair">${[false, true].map(left => `<div class="line">${withRests(r).filter(n => !!n.left === left).map(n => tile(n, n.len * beat - 5)).join('')}</div>`).join('')}</div>`;
+  return `<div class="tiles ${many ? 'many' : ''}" id="tiles">${rows.map(r => r.two ? pair(r) : row(withRests(r))).join('')}</div>`;
 };
 function drawTurn() {
-  tiles(); dots(R.n); const n = R.notes[R.n]; mark('want', n.key);
-  $('cue').innerHTML = `<b>${nameOf(n.key)}</b><span>${n.left ? 'Left hand' : 'Right hand'}<br>finger ${n.finger}</span>`; $('hint').textContent = R.hint;
+  tiles(); dots(R.n); const g = group(R.n), held = ringing(R.n), hide = item().read && !R.peek, n = R.notes[R.n], rest = withRests(R.lines[n.line]).some(q => q.rest && q.at + q.len === n.at + startAt());
+  mark('want', hide ? [] : g.map(n => n.key)); mark('on', held.map(n => n.key));
+  const one = n => `<b>${nameOf(n.key)}</b><span>${n.left ? 'Left hand' : 'Right hand'}<br>finger ${n.finger}</span>`;
+  $('cue').innerHTML = hide ? '<span>Read the green note.<br>Play it.</span>' : (rest ? '<em>Rest first</em>' : '') + g.map(one).join('<em>and</em>') + (held.length ? '<em>keep holding ' + nameOf(held[0].key) + '</em>' : '');
+  $('hint').textContent = R.hint;
 }
 function drawRun() {
   $('home').hidden = true; $('run').hidden = false;
@@ -280,8 +307,8 @@ function drawRun() {
   st.className = play && R.stage === 'fall' ? 'lane' : ''; wipe(); dotted = null; if (play) dots(R.n); else fingers();
   const needMic = `<div class="row mid">${btn('mic', micBusy ? 'Starting' : 'Turn on listening', 'go big')}</div><p class="hint">${micNote}</p>`;
   if (R.end) {
-    const n = LESSONS[LESSONS.findIndex(l => l.id === R.id) + 1];
-    st.innerHTML = `<div class="pic pop">${PICS.bow}</div><p class="say">${R.song ? 'You played ' + R.name + '!' : 'Lesson finished. You earned a star!'}</p><div class="row mid">${!R.song && n ? btn('open:' + n.id, 'Next lesson', 'go big') : ''}${btn('open:' + R.id, 'Play it again', 'big')}${btn('home', 'Home', 'big')}</div>`;
+    const me = LESSONS.find(l => l.id === R.id) || SONGS.find(s => s.id === R.id), song = SONGS.find(s => s.id === me.song), n = R.song ? (me.after ? LESSONS[me.after] : null) : LESSONS[LESSONS.indexOf(me) + 1];
+    st.innerHTML = `<div class="pic pop">${PICS.bow}</div><p class="say">${R.song ? 'You played ' + R.name + '!' : 'Lesson finished. You earned a star!'}</p><div class="row mid">${song ? btn('open:' + song.id, 'Play ' + song.name, 'go big') : ''}${n ? btn('open:' + n.id, 'Next lesson', song ? 'big' : 'go big') : ''}${btn('open:' + R.id, 'Play it again', 'big')}${btn('home', 'Home', 'big')}</div>`;
   } else if (it.t === 'card') {
     st.innerHTML = `<div class="pic">${PICS[it.pic]}</div><p class="say">${it.say}</p><div class="row mid">${btn('again', 'Say it again', 'big')}${btn('next', 'Next', 'go huge')}</div>`;
   } else if (it.t === 'hand') {
@@ -289,7 +316,7 @@ function drawRun() {
   } else if (it.t === 'find') {
     const won = R.stage === 'won', left = it.keys.length - R.found.length;
     mark('found', R.found); if (R.show && !won) mark('want', it.keys.filter(k => !R.found.includes(k)));
-    st.innerHTML = won ? wonView() : `<p class="say">${it.say}</p>` + (loud && !mic ? needMic : `${loud && it.keys.length > 1 ? `<p style="margin:0">${left} to go</p>` : ''}<p class="hint" id="hint">${R.hint}</p>`)
+    st.innerHTML = won ? wonView() : (it.staff ? `<div class="pic one">${PICS.staff([{ name: it.staff, len: 1 }])}</div>` : '') + `<p class="say">${it.say}</p>` + (loud && !mic ? needMic : `${loud && it.keys.length > 1 ? `<p style="margin:0">${left} to go</p>` : ''}<p class="hint" id="hint">${R.hint}</p>`)
       + `<div class="row mid">${R.show ? '' : btn('show', 'Show me', 'big')}${loud && mic ? btn('next', 'Skip', 'big') : btn('next', 'I played it', loud ? 'big' : 'go big')}</div>`;
   } else if (R.stage === 'fall') {
     st.innerHTML = `<canvas id="cv"></canvas><div id="msg"></div>${btn('played', 'I played it', 'floatbtn')}`;
@@ -298,21 +325,22 @@ function drawRun() {
   } else if (R.stage === 'won') st.innerHTML = wonView();
   else {
     const head = `<p class="say">${R.song ? (R.sel === 'all' ? 'The whole song' : 'Line ' + (R.sel + 1)) : it.name}</p>`;
-    if (R.stage === 'ready') { mark('want', R.notes[0].key); st.innerHTML = head + tileRows() + `<div class="row mid">${btn('watch', 'Watch first', 'go big')}${btn('turn', 'My turn', 'big')}</div>`; }
-    else if (R.stage === 'watch') { st.innerHTML = `<p class="say">Watch and listen</p>` + tileRows() + `<div class="row mid">${btn('turn', 'My turn now', 'big')}</div>`; tiles(); }
-    else if (!mic) { st.innerHTML = head + tileRows() + needMic + `<div class="row mid">${btn('played', 'I played it', 'big')}</div>`; mark('want', R.notes[0].key); }
-    else { st.innerHTML = `${tileRows()}<div class="cue" id="cue"></div><p class="hint" id="hint"></p><div class="row mid">${btn('watch', 'Show me again')}${btn('skipnote', 'Skip this note')}</div>`; drawTurn(); }
+    if (R.stage === 'ready' && !loud) { mark('want', R.notes[0].key); st.innerHTML = head + tileRows() + `<p style="margin:0">Start on the green key. Read and play.</p><div class="row mid">${btn('played', 'I played it', 'go big')}${btn('watch', 'Show me', 'big')}</div>`; }
+    else if (R.stage === 'ready') { mark('want', group(0).map(n => n.key)); st.innerHTML = head + tileRows() + (it.read ? `<div class="row mid">${btn('turn', 'My turn', 'go big')}${btn('watch', 'Hear it', 'big')}</div>` : `<div class="row mid">${btn('watch', 'Watch first', 'go big')}${btn('turn', 'My turn', 'big')}</div>`); }
+    else if (R.stage === 'watch') { st.innerHTML = `<p class="say">Watch and listen</p>` + tileRows() + `<div class="row mid">${loud ? btn('turn', 'My turn now', 'big') : btn('redo', 'Stop', 'big')}</div>`; tiles(); }
+    else if (!mic) { st.innerHTML = head + tileRows() + needMic + `<div class="row mid">${btn('played', 'I played it', 'big')}</div>`; mark('want', group(0).map(n => n.key)); }
+    else { st.innerHTML = `${tileRows()}<div class="cue" id="cue"></div><p class="hint" id="hint"></p><div class="row mid">${it.read ? btn('peek', 'Show me the key') : ''}${btn('watch', it.read ? 'Hear it' : 'Show me again')}${btn('skipnote', 'Skip this note')}</div>`; drawTurn(); }
   }
 }
 const wonView = () => `<div class="pic pop">${PICS.buddy}</div><p class="say">You played it!</p><div class="row mid">${btn('redo', 'Play it again', 'big')}${btn('next', R.song && R.sel !== 'all' ? (R.sel + 1 < R.lines.length ? 'Next line' : 'Whole song') : 'Next', 'go huge' + (R.auto ? ' fill' : ''))}</div>`;
 
 /* ---- Falling notes ---- */
 const LEAD = 4; let W = 0, H = 0, g = null;
-const endAt = () => { const n = R.notes[R.notes.length - 1]; return n.at + n.len; };
+const endAt = () => Math.max(...R.notes.map(n => n.at + n.len));
 function size() { const c = $('cv'); if (!c) return; const r = c.getBoundingClientRect(), d = Math.min(2, devicePixelRatio || 1); W = r.width; H = r.height; c.width = W * d; c.height = H * d; g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); }
 function paint() {
   if (!$('cv') || !W || !H) return;
-  const beat = H / LEAD, it = item(), bar = it.bar || 4, first = R.lines[R.sel === 'all' ? 0 : R.sel][0].at, X = p => p * W / 100;
+  const beat = H / LEAD, it = item(), bar = it.bar || 4, first = startAt(), X = p => p * W / 100;
   g.clearRect(0, 0, W, H);
   for (const k of new Set(R.notes.map(n => n.key))) { const [l, w] = box(k); g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(X(l), 0, X(w), H); }
   for (let b = Math.ceil(R.pos); b <= R.pos + LEAD; b++) { const strong = (((b + first - (it.up || 0)) % bar) + bar) % bar === 0; g.fillStyle = strong ? 'rgba(255,255,255,.45)' : 'rgba(255,255,255,.16)'; g.fillRect(0, H - (b - R.pos) * beat - 1, W, 2); }
@@ -322,15 +350,15 @@ function paint() {
     if (y1 < 0 || n.at + n.len < R.pos) continue;
     const [l, w] = box(n.key), x = X(l) + 1, ww = X(w) - 2, top = Math.max(y0 + 3, -20), h = y1 - top - 2;
     if (h <= 0) continue;
-    g.fillStyle = n.at <= R.pos ? '#fff3bf' : '#ffd23f'; g.beginPath(); g.roundRect(x, top, ww, h, Math.min(10, ww / 3, h / 2)); g.fill();
+    g.fillStyle = n.at <= R.pos ? '#fff3bf' : n.left ? '#9cc9ff' : '#ffd23f'; g.beginPath(); g.roundRect(x, top, ww, h, Math.min(10, ww / 3, h / 2)); g.fill();
     const t = nameOf(n.key), fs = Math.min(30, ww * (t.length > 1 ? .62 : .72), Math.max(14, h * .8));
     g.fillStyle = '#2b0713'; g.font = `700 ${fs}px Fredoka,sans-serif`; if (h >= fs * .8) g.fillText(t, x + ww / 2, y1 - (h / 2 > fs ? fs * .75 : h / 2) - 1);
   }
-  const now = R.notes.find(n => R.pos >= n.at && R.pos < n.at + n.len * .88), f = R.notes[0], idle = !R.playing && R.pos <= -LEAD;
+  const now = R.notes.filter(n => R.pos >= n.at && R.pos < n.at + n.len * .88), f = R.notes[0], idle = !R.playing && R.pos <= -LEAD;
   const up = R.notes.findIndex(n => n.at + n.len / 2 > R.pos); dots(up < 0 ? R.notes.length : up);   // look ahead from the middle of each note
-  mark('on', now ? now.key : []); mark('want', idle ? f.key : []);
+  mark('on', now.map(n => n.key)); mark('want', idle ? group(0).map(n => n.key) : []);
   document.querySelector('#stage [data-a=played]').className = !R.playing && R.pos >= endAt() ? 'go huge endbtn' : 'floatbtn';
-  $('msg').textContent = idle ? `${f.left ? 'Left' : 'Right'} hand, finger ${f.finger} on the green key. Tap Play.` : !R.playing && R.pos >= endAt() ? 'You made it to the end!' : !R.playing ? 'Paused' : R.pos < 0 ? String(Math.ceil(-R.pos)) : '';
+  $('msg').textContent = idle ? (group(0).length > 1 ? 'Both hands on the green keys. Tap Play.' : `${f.left ? 'Left' : 'Right'} hand, finger ${f.finger} on the green key. Tap Play.`) : !R.playing && R.pos >= endAt() ? 'You made it to the end!' : !R.playing ? 'Paused' : R.pos < 0 ? String(Math.ceil(-R.pos)) : '';
 }
 function fall() {
   if (R.playing) { R.playing = false; $('fallbtn').textContent = 'Play'; paint(); return; }
@@ -363,6 +391,7 @@ function grown(msg = '') {
   <h3>Setting up</h3><p>Out loud: headphones unplugged, plain piano sound, reverb off, iPad right beside the speakers. Headphones: plug them into the keyboard. They carry the keyboard only, not the iPad.</p>
   <p>The keyboard switches itself off after a few quiet minutes. Holding TONE while turning it on stops that.</p>
   <h3>Your part</h3><p>Ten minutes is plenty. Sit close for the first weeks. The app can't see hands, so check for round fingers, a level wrist and soft shoulders.</p>
+  <p>When both hands press together, I can only be sure of one of the two notes. Watch that both hands really play.</p>
   <h3>Is the keyboard loud enough?</h3><p>${mic ? 'Tap the button, then play one note at the volume you like. Try again with the keyboard a little quieter to find how low you can go.' : 'Turn on listening from the home screen first, then come back here for a sound check.'}</p>
   ${mic ? `<div class="row">${btn('check', 'Sound check')}<span id="check">${check ? 'Listening. Play one note.' : ''}</span></div>` : ''}
   <h3>If the green key won't move on</h3><p>${mic ? 'Tap the button, then press the far left key once. The app learns how the keyboard is set.' : 'Turn on listening from the home screen first, then come back here to match the keyboard.'}</p>
@@ -399,7 +428,7 @@ const DO = {
   home, next, grown: () => { hush(); if (R) { clearTimeout(R.timer); } grown(); }, close: () => $('grown').close(),
   open: id => open(id), again: () => speak(item().say), show: () => { R.show = true; draw(); },
   watch, turn: () => { clearTimeout(R.timer); hush(); wipe(); turn(); }, redo: () => { if (item().t === 'play') begin('turn'); else start(); },
-  skipnote: right, played: win, fall, rewind: () => { R.playing = false; begin(); },
+  skipnote: right, peek: () => { R.peek = true; drawTurn(); }, played: win, fall, rewind: () => { R.playing = false; begin(); },
   sel: v => { R.sel = v === 'all' ? v : +v; begin(); }, bpm: v => { P().bpm = +v; save(); document.querySelectorAll('[data-a^="bpm:"]').forEach(b => b.setAttribute('aria-pressed', b.dataset.a === 'bpm:' + v)); },
   sound: b => { S.sound[S.mode] = !S.sound[S.mode]; save(); const e = document.querySelector('[data-a=sound]'); e.textContent = 'iPad sound: ' + (S.sound[S.mode] ? 'on' : 'off'); e.setAttribute('aria-pressed', S.sound[S.mode]); },
   voice: () => { S.voice = !S.voice; save(); hush(); draw(); },
